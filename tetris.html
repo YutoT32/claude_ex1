@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>テトリス</title>
+<style>
+  /* ページ全体を暗い背景にして中央揃えにする */
+  body { background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; font-family: monospace; color: #fff; }
+  /* ゲームフィールドのcanvasに枠線をつける */
+  canvas { border: 2px solid #555; }
+  /* 右側の情報パネル */
+  #info { margin-left: 20px; }
+  #info h2 { margin: 0 0 10px; }
+  #info p { margin: 5px 0; }
+</style>
+</head>
+<body>
+<!-- ゲームを描画するキャンバス (10列 × 20行 = 300×600px) -->
+<canvas id="c" width="300" height="600"></canvas>
+
+<!-- スコア・操作説明などの情報パネル -->
+<div id="info">
+  <h2>テトリス</h2>
+  <p>スコア: <span id="score">0</span></p>
+  <p>レベル: <span id="level">1</span></p>
+  <br>
+  <p>← → 移動</p>
+  <p>↑ 回転</p>
+  <p>↓ 落下</p>
+  <p>Space ハードドロップ</p>
+</div>
+
+<script>
+// ---- キャンバスと定数 ----
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d'); // 2D描画コンテキストを取得
+const COLS = 10;  // ボードの横マス数
+const ROWS = 20;  // ボードの縦マス数
+const SIZE = 30;  // 1マスのピクセルサイズ
+
+// ---- テトリミノの形定義 (2次元配列。1=ブロックあり、0=なし) ----
+const PIECES = [
+  [[1,1,1,1]],          // I型: 横一直線
+  [[1,1],[1,1]],         // O型: 2×2の正方形
+  [[0,1,0],[1,1,1]],    // T型: T字
+  [[1,0,0],[1,1,1]],    // J型: J字
+  [[0,0,1],[1,1,1]],    // L型: L字
+  [[0,1,1],[1,1,0]],    // S型: S字
+  [[1,1,0],[0,1,1]],    // Z型: Z字
+];
+
+// 各テトリミノに対応する色 (PIECES と同じ順番)
+const COLORS = ['#0ff','#ff0','#a0f','#00f','#f80','#0f0','#f00'];
+
+// ---- ゲーム状態を管理するグローバル変数 ----
+let board;      // ボードの盤面 (ROWS×COLS の2次元配列。0=空き、色文字列=埋まり)
+let score;      // 現在のスコア
+let level;      // 現在のレベル (ラインを10本消すごとに上がる)
+let lines;      // 消したライン数の合計
+let piece;      // 現在操作中のテトリミノ形状 (2次元配列)
+let pieceX;     // テトリミノの左上X座標 (ボードのマス単位)
+let pieceY;     // テトリミノの左上Y座標 (ボードのマス単位)
+let pieceColor; // テトリミノの色
+let gameOver;   // ゲームオーバーフラグ
+let timer;      // 自動落下のタイマーID
+
+// ---- ゲーム初期化 ----
+function init() {
+  // 盤面を全て0(空)で初期化
+  board = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+
+  // スコア・レベル・ライン数をリセット
+  score = 0; level = 1; lines = 0; gameOver = false;
+
+  // 画面のスコア表示もリセット
+  document.getElementById('score').textContent = 0;
+  document.getElementById('level').textContent = 1;
+
+  // 最初のテトリミノを生成
+  spawnPiece();
+
+  // 既存のタイマーを止めてから新しいタイマーを開始 (初期速度800ms)
+  clearInterval(timer);
+  timer = setInterval(tick, 800);
+}
+
+// ---- 新しいテトリミノを生成してボード上部に配置 ----
+function spawnPiece() {
+  // ランダムにテトリミノの種類を選ぶ
+  const i = Math.floor(Math.random() * PIECES.length);
+  piece = PIECES[i];
+  pieceColor = COLORS[i];
+
+  // 横方向は中央に配置
+  pieceX = Math.floor(COLS / 2) - Math.floor(piece[0].length / 2);
+  pieceY = 0; // 縦方向は最上部から
+
+  // 生成直後に衝突していればゲームオーバー
+  if (collides(piece, pieceX, pieceY)) {
+    gameOver = true;
+    clearInterval(timer); // タイマーを止める
+    draw();               // ゲームオーバー画面を描画
+  }
+}
+
+// ---- 衝突判定: テトリミノpが座標(x,y)に置けるか確認 ----
+// 戻り値: true=衝突あり(置けない), false=衝突なし(置ける)
+function collides(p, x, y) {
+  for (let r = 0; r < p.length; r++) {
+    for (let c = 0; c < p[r].length; c++) {
+      if (p[r][c]) { // ブロックが存在するセルだけチェック
+        // 下端・左端・右端をはみ出す、またはボードに既存ブロックがあれば衝突
+        if (y+r >= ROWS || x+c < 0 || x+c >= COLS || board[y+r][x+c]) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// ---- テトリミノを時計回りに90度回転 ----
+// 転置してから各行を逆順にすることで右回転を実現
+function rotate(p) {
+  return p[0].map((_, c) => p.map(r => r[c]).reverse());
+}
+
+// ---- テトリミノをボードに固定する ----
+function lock() {
+  // テトリミノの各ブロックをボードに書き込む
+  for (let r = 0; r < piece.length; r++) {
+    for (let c = 0; c < piece[r].length; c++) {
+      if (piece[r][c]) {
+        board[pieceY+r][pieceX+c] = pieceColor; // 色を記録
+      }
+    }
+  }
+  // ラインが揃っていれば消去
+  clearLines();
+  // 次のテトリミノを生成
+  spawnPiece();
+}
+
+// ---- 揃ったラインを消去してスコア加算 ----
+function clearLines() {
+  let cleared = 0; // 消したライン数
+
+  // 下から上に向かって調べる (消去後にインデックスがずれるため下から)
+  for (let r = ROWS - 1; r >= 0; r--) {
+    if (board[r].every(c => c)) { // 全マスが埋まっていれば
+      board.splice(r, 1);               // そのラインを削除
+      board.unshift(Array(COLS).fill(0)); // 先頭に空ラインを追加
+      cleared++;
+      r++; // 削除後は同じ行を再チェック
+    }
+  }
+
+  if (cleared > 0) {
+    // 同時消去数に応じたスコア (1:100, 2:300, 3:500, 4:800)
+    const pts = [0, 100, 300, 500, 800];
+    score += (pts[cleared] || 800) * level; // レベル倍率をかける
+    lines += cleared;
+
+    // 10ライン消すごとにレベルアップ
+    level = Math.floor(lines / 10) + 1;
+
+    // 表示を更新
+    document.getElementById('score').textContent = score;
+    document.getElementById('level').textContent = level;
+
+    // レベルに応じて落下速度を更新 (最速100ms、レベルごとに70ms短縮)
+    clearInterval(timer);
+    timer = setInterval(tick, Math.max(100, 800 - (level-1)*70));
+  }
+}
+
+// ---- 1フレームごとの自動落下処理 ----
+function tick() {
+  if (!collides(piece, pieceX, pieceY + 1)) {
+    pieceY++; // 下に1マス落とせるなら落とす
+  } else {
+    lock();   // 落とせなければ固定して次のピースへ
+  }
+  draw(); // 毎フレーム再描画
+}
+
+// ---- 画面描画 ----
+function draw() {
+  // 背景をクリア
+  ctx.fillStyle = '#111';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // グリッド線を描画 (薄いセル区切り)
+  ctx.strokeStyle = '#222';
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      ctx.strokeRect(c*SIZE, r*SIZE, SIZE, SIZE);
+    }
+  }
+
+  // 固定済みブロックを描画 (盤面の状態を色で表示)
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (board[r][c]) {
+        ctx.fillStyle = board[r][c];
+        ctx.fillRect(c*SIZE+1, r*SIZE+1, SIZE-2, SIZE-2); // 1px内側に描画して隙間を作る
+      }
+    }
+  }
+
+  // ゴースト(落下先プレビュー)を描画
+  // 現在位置から衝突するまで下に移動させてゴーストY座標を求める
+  let ghostY = pieceY;
+  while (!collides(piece, pieceX, ghostY + 1)) ghostY++;
+  ctx.fillStyle = 'rgba(255,255,255,0.15)'; // 半透明の白
+  for (let r = 0; r < piece.length; r++) {
+    for (let c = 0; c < piece[r].length; c++) {
+      if (piece[r][c]) {
+        ctx.fillRect((pieceX+c)*SIZE+1, (ghostY+r)*SIZE+1, SIZE-2, SIZE-2);
+      }
+    }
+  }
+
+  // 現在操作中のテトリミノを描画
+  ctx.fillStyle = pieceColor;
+  for (let r = 0; r < piece.length; r++) {
+    for (let c = 0; c < piece[r].length; c++) {
+      if (piece[r][c]) {
+        ctx.fillRect((pieceX+c)*SIZE+1, (pieceY+r)*SIZE+1, SIZE-2, SIZE-2);
+      }
+    }
+  }
+
+  // ゲームオーバー時はオーバーレイを表示
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; // 半透明の黒幕
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.font = '36px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', canvas.width/2, canvas.height/2 - 20);
+    ctx.font = '18px monospace';
+    ctx.fillText('Rキーでリスタート', canvas.width/2, canvas.height/2 + 20);
+  }
+}
+
+// ---- キーボード入力処理 ----
+document.addEventListener('keydown', e => {
+  // ゲームオーバー中はRキーだけ受け付ける
+  if (gameOver) {
+    if (e.key === 'r' || e.key === 'R') init();
+    return;
+  }
+
+  if (e.key === 'ArrowLeft') {
+    // 左移動: 衝突しなければX座標を1減らす
+    if (!collides(piece, pieceX-1, pieceY)) pieceX--;
+  }
+  if (e.key === 'ArrowRight') {
+    // 右移動: 衝突しなければX座標を1増やす
+    if (!collides(piece, pieceX+1, pieceY)) pieceX++;
+  }
+  if (e.key === 'ArrowDown') {
+    // ソフトドロップ: 1マス落とす。落とせなければ固定
+    if (!collides(piece, pieceX, pieceY+1)) pieceY++;
+    else lock();
+  }
+  if (e.key === 'ArrowUp') {
+    // 回転: 衝突しない場合のみ回転を適用
+    const r = rotate(piece);
+    if (!collides(r, pieceX, pieceY)) piece = r;
+  }
+  if (e.key === ' ') {
+    // ハードドロップ: 衝突するまで一気に落として固定
+    while (!collides(piece, pieceX, pieceY+1)) pieceY++;
+    lock();
+  }
+
+  e.preventDefault(); // ↑↓などのページスクロールを防ぐ
+  draw(); // キー入力後に即再描画
+});
+
+// ---- ゲーム開始 ----
+init();
+draw();
+</script>
+</body>
+</html>
